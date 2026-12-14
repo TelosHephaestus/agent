@@ -498,7 +498,7 @@ for (const legacy of [true, false])
       const f = await fixture(legacy);
       await f.authorize();
       f.behavior.failConnection = true;
-      await expect(f.provider.fetch(f.base + '/mcp')).rejects.toThrow(/OAuth/);
+      await expect(f.provider.fetch(f.base + '/mcp')).rejects.toThrow('MCP server request failed: ECONNRESET');
       f.behavior.failConnection = false;
       expect((await f.provider.fetch(f.base + '/mcp')).status).toBe(404);
     });
