@@ -77,6 +77,30 @@ export function validateOAuthEndpoint(
 }
 
 /** Pin the DNS result into the actual socket lookup, not just a preflight check. */
+const NETWORK_FAILURE_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'EPIPE',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'UND_ERR_SOCKET',
+]);
+
+function isNetworkFailure(error: unknown): error is Error & { code: string } {
+  if (!(error instanceof Error)) return false;
+  const code: unknown = Reflect.get(error, 'code');
+  return typeof code === 'string' && NETWORK_FAILURE_CODES.has(code);
+}
+
+/** Carries only the failure code: the original message can name resolved addresses. */
+function networkFailure(error: Error & { code: string }): Error {
+  return Object.assign(new Error(`MCP server request failed: ${error.code}`), { code: error.code });
+}
+
 export function createOAuthEndpointFetch(options: {
   resource: string;
   issuer?: string;
@@ -257,6 +281,10 @@ export function createOAuthEndpointFetch(options: {
     } catch (error) {
       options.onFailure(resourceRequest);
       if (error instanceof OAuthResourceRedirectError) throw error;
+      // A request to the MCP server itself that fails on the network says nothing
+      // about OAuth. Report it as it is, so a refused or reset connection during a
+      // backend redeploy is retried instead of read as a lost authorization.
+      if (resourceRequest && isNetworkFailure(error)) throw networkFailure(error);
       throw oauthAuthorityError();
     }
   };

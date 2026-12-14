@@ -196,6 +196,21 @@ describe('OAuth network boundary', () => {
     ).rejects.toThrow(/OAuth/);
     expect(pin).not.toHaveBeenCalled();
   });
+  it('reports a refused MCP server connection as a network failure, not an OAuth one', async () => {
+    const base = await endpoint((_req, res) => res.end('unused'));
+    await close.pop()!();
+    const failed = vi.fn();
+    const error = await guarded(base + '/mcp', { onFailure: failed })(base + '/mcp').catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ message: 'MCP server request failed: ECONNREFUSED', code: 'ECONNREFUSED' });
+    expect(failed).toHaveBeenCalledWith(true);
+  });
+  it('still reports a refused OAuth endpoint connection as an OAuth failure', async () => {
+    const base = await endpoint((_req, res) => res.end('unused'));
+    await close.pop()!();
+    await expect(
+      guarded(base + '/mcp')(base + '/token', { method: 'POST', body: 'code=private-code' }),
+    ).rejects.toThrow(/OAuth/);
+  });
   it('sanitizes provider failures instead of retaining echoed secrets', async () => {
     const base = await endpoint((_req, res) => {
       res.statusCode = 400;
