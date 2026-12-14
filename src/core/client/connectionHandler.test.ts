@@ -352,6 +352,55 @@ describe('ConnectionHandler', () => {
       expect(recreate).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [
+        'a probe that failed in flight',
+        new SdkError(
+          SdkErrorCode.EraNegotiationFailed,
+          'Version negotiation probe failed: OAuth authority or authorization attempt is no longer valid; start authorization again',
+          {
+            cause: new Error('OAuth authority or authorization attempt is no longer valid; start authorization again'),
+          },
+        ),
+      ],
+      [
+        'a connection closed mid-probe',
+        new SdkError(
+          SdkErrorCode.EraNegotiationFailed,
+          'Version negotiation failed: the transport was closed during the server/discover probe',
+        ),
+      ],
+    ])('retries a negotiation failure without a server verdict: %s', async (_label, failure) => {
+      vi.mocked(mockClient.connect!).mockRejectedValueOnce(failure).mockResolvedValueOnce(undefined);
+      vi.mocked(mockClient.getServerVersion!).mockReturnValue({ name: 'recovered-backend', version: '1.0.0' });
+      const recreate = vi.fn(() => mockTransport as AuthProviderTransport);
+      const outcome = connectionHandler
+        .connectWithRetry(mockClient as Client, mockTransport, 'recovering-backend', undefined, recreate)
+        .then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        );
+
+      await vi.runAllTimersAsync();
+
+      expect(await outcome).toEqual({ value: { client: mockClient, transport: mockTransport } });
+      expect(mockClient.connect).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a negotiation probe that got an unusable reply terminal', async () => {
+      vi.mocked(mockClient.connect!).mockRejectedValue(
+        new SdkError(
+          SdkErrorCode.EraNegotiationFailed,
+          'Version negotiation probe failed: the server answered with an unusable reply (SyntaxError)',
+        ),
+      );
+
+      await expect(
+        connectionHandler.connectWithRetry(mockClient as Client, mockTransport, 'terminal-backend'),
+      ).rejects.toMatchObject({ name: 'NonRetryableClientConnectionError' });
+      expect(mockClient.connect).toHaveBeenCalledOnce();
+    });
+
     it('does not retry a terminal modern negotiation error', async () => {
       (mockClient.connect as unknown as MockInstance).mockRejectedValue(
         new SdkError(SdkErrorCode.EraNegotiationFailed, 'modern protocol response was rejected'),

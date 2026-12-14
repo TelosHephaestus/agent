@@ -41,8 +41,17 @@ function isNonRetryableModernConnectError(error: unknown): boolean {
   if (error.code !== SdkErrorCode.EraNegotiationFailed) return true;
   // Negotiation wraps temporary HTTP server failures in the same code as a
   // rejected protocol. Preserve their status so background loading can recover.
-  if (error instanceof SdkHttpError && error.status >= 500 && error.status < 600) return false;
-  return true;
+  if (error instanceof SdkHttpError) return !(error.status >= 500 && error.status < 600);
+  // A probe that never got a server verdict (the request failed in flight or
+  // the connection closed mid-probe) is what a redeploying backend produces.
+  // Terminal would drop the backend until the gateway restarts.
+  if (error.message === 'Version negotiation failed: the transport was closed during the server/discover probe') {
+    return false;
+  }
+  return !(
+    error.message.startsWith('Version negotiation probe failed: ') &&
+    !error.message.startsWith('Version negotiation probe failed: the server answered with an unusable reply')
+  );
 }
 
 function isNonRetryableOAuthError(error: unknown): error is OAuthError {
