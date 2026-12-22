@@ -10,6 +10,7 @@ const draft6 = createRequire(import.meta.url)('ajv/dist/refs/json-schema-draft-0
 
 interface Job {
   id: number;
+  completed: Int32Array;
   schema: Record<string, unknown>;
   dialect: string;
   instance?: unknown;
@@ -200,14 +201,30 @@ function compile(job: Job): ValidateFunction {
   return validator!;
 }
 parentPort!.on('message', (job: Job) => {
+  // Enforce both budgets even when the coordinator is too busy to fire its watchdog.
+  let started = performance.now();
+  let budget = job.limits.compileMs;
+  const timedOut = () => performance.now() - started > budget;
+  const finish = (result: { valid: boolean } | { error: string }) => {
+    if (timedOut()) {
+      parentPort!.postMessage({ id: job.id, error: 'schema_evaluation_timeout' });
+      return;
+    }
+    Atomics.store(job.completed, 0, 1);
+    parentPort!.postMessage({ id: job.id, ...result });
+  };
   try {
     const validator = compile(job);
-    if (job.operation === 'evaluate') parentPort!.postMessage({ id: job.id, compiled: true });
-    parentPort!.postMessage({ id: job.id, valid: job.operation === 'compile' || validator(job.instance) === true });
+    if (job.operation === 'compile') return finish({ valid: true });
+    if (timedOut()) return parentPort!.postMessage({ id: job.id, error: 'schema_evaluation_timeout' });
+    parentPort!.postMessage({ id: job.id, compiled: true });
+    started = performance.now();
+    budget = job.limits.evaluateMs;
+    finish({ valid: validator(job.instance) === true });
   } catch (error) {
     const code =
       error instanceof Error && /^schema_[a-z_]+$/.test(error.message) ? error.message : 'schema_compile_failed';
-    parentPort!.postMessage({ id: job.id, error: code });
+    finish({ error: code });
   }
 });
 parentPort!.postMessage({ ready: true });

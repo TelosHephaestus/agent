@@ -33,6 +33,7 @@ interface Job {
   signal?: AbortSignal;
   abort?: () => void;
   timer?: ReturnType<typeof setTimeout>;
+  completed: Int32Array;
 }
 interface Slot {
   worker: Worker;
@@ -138,7 +139,16 @@ export class SchemaBoundary {
     if (this.closing || signal?.aborted || this.queue.length >= SCHEMA_LIMITS.queue)
       return Promise.reject(new SchemaBoundaryError('schema_evaluation_unavailable', true));
     return new Promise((resolve, reject) => {
-      const job: Job = { id: ++this.nextId, contract, operation, instance, resolve, reject, signal };
+      const job: Job = {
+        completed: new Int32Array(new SharedArrayBuffer(4)),
+        id: ++this.nextId,
+        contract,
+        operation,
+        instance,
+        resolve,
+        reject,
+        signal,
+      };
       job.abort = () => {
         const slot = [...this.slots].find((item) => item.job === job);
         if (slot) this.remove(slot, 'schema_evaluation_unavailable');
@@ -179,10 +189,11 @@ export class SchemaBoundary {
       clearTimeout(job.timer);
       slot.job = job;
       slot.worker.ref();
-      job.timer = setTimeout(() => this.remove(slot, 'schema_evaluation_timeout'), SCHEMA_LIMITS.compileMs);
+      this.armDeadline(slot, job, SCHEMA_LIMITS.compileMs);
       try {
         slot.worker.postMessage({
           id: job.id,
+          completed: job.completed,
           operation: job.operation,
           schema: job.contract.source,
           dialect: job.contract.dialect,
@@ -193,6 +204,14 @@ export class SchemaBoundary {
         this.remove(slot, 'schema_evaluation_unavailable');
       }
     }
+  }
+  private armDeadline(slot: Slot, job: Job, ms: number): void {
+    clearTimeout(job.timer);
+    job.timer = setTimeout(() => {
+      // An expired timer can run before a completed worker's queued message.
+      // Only the matching message can settle the job or make the slot reusable.
+      if (Atomics.load(job.completed, 0) === 0) this.remove(slot, 'schema_evaluation_timeout');
+    }, ms);
   }
   private spawn(): void {
     const workerUrl = new URL(
@@ -221,8 +240,11 @@ export class SchemaBoundary {
         const job = slot.job;
         if (!job || message.id !== job.id) return;
         if (message.compiled) {
-          clearTimeout(job.timer);
-          job.timer = setTimeout(() => this.remove(slot, 'schema_evaluation_timeout'), SCHEMA_LIMITS.evaluateMs);
+          this.armDeadline(slot, job, SCHEMA_LIMITS.evaluateMs);
+          return;
+        }
+        if (message.error === 'schema_evaluation_timeout') {
+          this.remove(slot, message.error);
           return;
         }
         slot.job = undefined;
