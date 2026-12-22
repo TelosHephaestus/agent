@@ -67,6 +67,24 @@ describe('isolated schema boundary', () => {
     await expect(boundary.evaluate({ ...contract }, {}, binding)).rejects.toThrow('schema_invalid');
     await expect(boundary.evaluate(contract, {}, { ...binding, generation: '2' })).rejects.toThrow('schema_invalid');
   });
+  it.each(['tool-input', 'tool-output'] as const)(
+    'accepts completed %s validation when the main loop is busy past the deadline',
+    async (profile) => {
+      const boundary = pool();
+      const contract = await boundary.admit(
+        { type: 'object', properties: { rows: { type: 'integer' } } },
+        { ...binding, profile },
+      );
+      // Stall in the check phase so expired timers run before queued worker messages.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const verdict = boundary.evaluate(contract, { rows: 6 }, binding);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SCHEMA_LIMITS.compileMs + 100);
+      await expect(verdict).resolves.toEqual({ valid: true });
+      await expect(boundary.evaluate(contract, { rows: 'six' }, binding)).rejects.toThrow(
+        profile === 'tool-input' ? 'schema_input_invalid' : 'schema_output_invalid',
+      );
+    },
+  );
   it('bounds hostile regex execution without blocking the main event loop, then recovers', async () => {
     const boundary = pool();
     const contract = await boundary.admit({ type: 'string', pattern: '^(a+)+$' }, binding);
